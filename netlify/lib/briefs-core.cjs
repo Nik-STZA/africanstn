@@ -78,35 +78,42 @@ function cacheKey(id, lang, hash) {
 // array of { id, date, itemCount, iso, markdown, hash }. Returns [] (and logs
 // a warning) if Supabase is not configured or unreachable so callers degrade
 // gracefully. This HTTP call works in both the build and at runtime.
-async function fetchSourceBriefs() {
-  // The weekly_reports table moved from Supabase to Cloud SQL; briefs are now
-  // served by the STZA OS Cloud Run API. Env: CLOUD_RUN_API_URL (defaults to
-  // the production API) + CLOUD_RUN_API_KEY (the X-API-Key shared secret).
-  const base =
-    (process.env.CLOUD_RUN_API_URL ||
-      "https://africastn-api-782190795609.europe-west1.run.app").replace(/\/$/, "");
-  const key = process.env.CLOUD_RUN_API_KEY;
+// The published briefs, as STZA OS writes them on every publish (Dec 2026):
+// one public file holding only what is already published on this site. No key.
+const PUBLIC_BRIEFS_URL =
+  "https://storage.googleapis.com/africanstn-public-briefs/briefs/published.json";
 
-  if (!key) {
-    console.warn("[briefs] CLOUD_RUN_API_KEY not set — no briefs available.");
-    return [];
-  }
-
-  const endpoint = `${base}/api/content/briefs?full=1`;
-
-  let rows = [];
+// One feed: { data: [rows] }, or null when it cannot be read.
+async function readFeed(url, headers) {
   try {
-    const res = await fetch(endpoint, {
-      headers: { "X-API-Key": key, Accept: "application/json" },
-    });
+    const res = await fetch(url, { headers: { Accept: "application/json", ...headers } });
     if (!res.ok) {
-      console.warn(`[briefs] API responded ${res.status} — no briefs available.`);
-      return [];
+      console.warn(`[briefs] ${url} responded ${res.status}.`);
+      return null;
     }
     const body = await res.json();
-    rows = Array.isArray(body.data) ? body.data : [];
+    return Array.isArray(body.data) ? body.data : null;
   } catch (err) {
-    console.warn(`[briefs] Failed to fetch briefs (${err.message}) — no briefs available.`);
+    console.warn(`[briefs] Failed to read ${url} (${err.message}).`);
+    return null;
+  }
+}
+
+async function fetchSourceBriefs() {
+  // The public file first (BRIEFS_PUBLIC_URL overrides it). The STZA OS API
+  // is being closed to everything but STZA OS itself, so it is tried only
+  // while a CLOUD_RUN_API_KEY is still set on this site, as a fallback during
+  // the move; remove that variable once the file is confirmed.
+  let rows = await readFeed(process.env.BRIEFS_PUBLIC_URL || PUBLIC_BRIEFS_URL, {});
+  const key = process.env.CLOUD_RUN_API_KEY;
+  if (!rows && key) {
+    const base =
+      (process.env.CLOUD_RUN_API_URL ||
+        "https://africastn-api-782190795609.europe-west1.run.app").replace(/\/$/, "");
+    rows = await readFeed(`${base}/api/content/briefs?full=1`, { "X-API-Key": key });
+  }
+  if (!rows) {
+    console.warn("[briefs] No briefs available.");
     return [];
   }
 
